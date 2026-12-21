@@ -6,18 +6,23 @@ export default {
   content: [
     "./pages/**/*.{js,ts,jsx,tsx}",
     "./components/**/*.{js,ts,jsx,tsx}",
-    "./app/**/*.{js,ts,jsx,tsx}", // For App Router
+    "./app/**/*.{js,ts,jsx,tsx}",
   ],
   theme: {
     container: {
       center: true,
-      padding: "2rem",
+      padding: "1.5rem",
     },
     extend: {
       fontFamily: {
-        display: ["Playfair Display", "serif"],
-        body: ["Cormorant Garamond", "serif"],
-        sans: ["Nunito", "sans-serif"],
+        display: ['"Playfair Display"', "Georgia", "serif"],
+        body: ['"Cormorant Garamond"', "Georgia", "serif"],
+        handwriting: ['"Playwrite VN"', '"Cormorant Garamond"', "cursive"],
+        sans: ['"Plus Jakarta Sans"', ...defaultTheme.fontFamily.sans],
+      },
+      transitionTimingFunction: {
+        editorial: "cubic-bezier(0.22, 1, 0.36, 1)",
+        spring: "cubic-bezier(0.34, 1.4, 0.64, 1)",
       },
       colors: {
         border: "hsl(var(--border))",
@@ -45,10 +50,25 @@ export default {
           DEFAULT: "hsl(var(--card))",
           foreground: "hsl(var(--card-foreground))",
         },
-        sidebar: {
-          DEFAULT: "hsl(var(--sidebar-background))",
-          foreground: "hsl(var(--sidebar-foreground))",
-          primary: "hsl(var(--sidebar-primary))",
+        paper: {
+          DEFAULT: "#f6efe2",
+          tray: "#ece2cf",
+          card: "#f8f2e7",
+          vinyl: "#f2e8d6",
+          polaroid: "#fdfbf7",
+        },
+        ink: {
+          DEFAULT: "#251b17",
+          soft: "#5a4a41",
+          muted: "#8a786b",
+        },
+        crimson: {
+          DEFAULT: "#9a2738",
+          deep: "#781b29",
+        },
+        gold: {
+          DEFAULT: "#c19754",
+          strong: "#b1833b",
         },
       },
       borderRadius: {
@@ -57,33 +77,12 @@ export default {
         sm: "calc(var(--radius) - 4px)",
       },
       animation: {
-        "spin-slow": "spin 12s linear infinite",
-        "fade-in": "fade-in 0.5s ease-out forwards",
-        "pulse-slow": "pulse-slow 3s ease-in-out infinite",
-        float: "float 6s ease-in-out infinite",
-        "float-up": "float-up linear infinite",
+        "botanical-sway": "botanical-sway 8s ease-in-out infinite",
       },
       keyframes: {
-        "fade-in": {
-          "0%": { opacity: "0", transform: "translateY(10px)" },
-          "100%": { opacity: "1", transform: "translateY(0)" },
-        },
-        "pulse-slow": {
-          "0%, 100%": { opacity: "1" },
-          "50%": { opacity: "0.7" },
-        },
-        float: {
-          "0%, 100%": { transform: "translateY(0px)" },
-          "50%": { transform: "translateY(-10px)" },
-        },
-        "float-up": {
-          "0%": { transform: "translateY(0) rotate(0deg)", opacity: "0" },
-          "10%": { opacity: "1" },
-          "90%": { opacity: "1" },
-          "100%": {
-            transform: "translateY(-100vh) rotate(360deg)",
-            opacity: "0",
-          },
+        "botanical-sway": {
+          "0%, 100%": { transform: "translateX(-50%) rotate(-3deg)" },
+          "50%": { transform: "translateX(-50%) rotate(1.2deg)" },
         },
       },
       screens: {
