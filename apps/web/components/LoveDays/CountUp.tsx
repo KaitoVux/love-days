@@ -1,98 +1,112 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import dayjs from "dayjs";
-import duration from "dayjs/plugin/duration";
-import relativeTime from "dayjs/plugin/relativeTime";
-
-// Extend dayjs with plugins
-dayjs.extend(duration);
-dayjs.extend(relativeTime);
-
-const TimeUnit = ({ value, label }: { value: number; label: string }) => (
-  <div className="flex flex-col items-center p-3 md:p-4 bg-card/40 backdrop-blur-md rounded-xl border border-primary/20 shadow-[0_0_15px_rgba(255,182,193,0.15)] min-w-[80px] md:min-w-[100px] animate-fade-in hover:scale-105 transition-transform duration-300">
-    <span className="text-3xl md:text-4xl lg:text-5xl font-display font-bold text-primary drop-shadow-sm">
-      {String(value).padStart(2, "0")}
-    </span>
-    <span className="text-xs md:text-sm font-body text-muted-foreground uppercase tracking-widest mt-1">
-      {label}
-    </span>
-  </div>
-);
+import { useEffect, useState } from "react";
+import { computeLoveDuration, LoveDuration } from "@/lib/milestones";
+import SplitFlapCard from "./SplitFlapCard";
 
 const CountUp = () => {
-  const [mounted, setMounted] = useState(false);
-  const [timeDiff, setTimeDiff] = useState({
-    years: 0,
-    months: 0,
-    days: 0,
-    hours: 0,
-    minutes: 0,
-    seconds: 0,
-    totalDays: 0,
-  });
+  const [duration, setDuration] = useState<LoveDuration | null>(null);
 
-  const startDate = "2020-08-22T00:00:00";
-
+  // Isolated 1-second timer so siblings (Polaroids, Music Player, Drawers) never re-render at 1Hz
   useEffect(() => {
-    setMounted(true);
-    const updateTime = () => {
-      const start = dayjs(startDate);
-      const now = dayjs();
-      const diff = dayjs.duration(now.diff(start));
-
-      setTimeDiff({
-        years: diff.years(),
-        months: diff.months(),
-        days: diff.days(),
-        hours: diff.hours(),
-        minutes: diff.minutes(),
-        seconds: diff.seconds(),
-        totalDays: Math.floor(now.diff(start, "day")),
-      });
-    };
-
-    updateTime();
-    const interval = setInterval(updateTime, 1000);
+    const tick = () => setDuration(computeLoveDuration(new Date()));
+    tick();
+    const interval = setInterval(tick, 1000);
     return () => clearInterval(interval);
   }, []);
 
-  if (!mounted) {
-    return (
-      <div className="flex flex-col items-center gap-8 w-full max-w-5xl mx-auto py-8">
-        <div className="flex flex-col items-center animate-fade-in gap-2">
-          <p className="text-sm md:text-lg text-muted-foreground font-body tracking-wider">
-            Together since <span className="text-primary font-bold">August 22, 2020</span>
-          </p>
-          <h2 className="text-3xl md:text-4xl lg:text-5xl font-display font-bold text-foreground flex items-center gap-3">
-            <span className="text-primary">Loading...</span>
-            <span className="animate-heartbeat text-red-500">💕</span>
-          </h2>
-        </div>
-      </div>
-    );
-  }
+  const totalDaysLabel = duration ? duration.totalDays.toLocaleString("en-US") : "—";
 
   return (
-    <div className="flex flex-col items-center gap-8 w-full max-w-5xl mx-auto py-8">
-      <div className="flex flex-col items-center animate-fade-in gap-2">
-        <p className="text-sm md:text-lg text-muted-foreground font-body tracking-wider">
-          Together since <span className="text-primary font-bold">August 22, 2020</span>
+    <div className="flex flex-col gap-2.5 w-full min-w-0">
+      {/* Hero Anniversary Day Count */}
+      <div className="text-center">
+        <p className="hidden lg:block text-[11px] font-medium tracking-[0.14em] uppercase text-[#3a2e28]">
+          Together since August 22, 2020
         </p>
-        <h2 className="text-3xl md:text-4xl lg:text-5xl font-display font-bold text-foreground flex items-center gap-3">
-          <span className="text-primary">{timeDiff.totalDays.toLocaleString()}</span>
-          <span className="text-primary">days of love</span>
-          <span className="animate-heartbeat text-red-500">💕</span>
-        </h2>
+
+        <div className="mt-0.5 flex flex-col lg:flex-row items-center lg:items-baseline justify-center gap-0.5 lg:gap-3 leading-none">
+          <span className="font-display font-bold font-lining-num text-[50px] lg:text-[54px] tracking-[-0.02em] text-crimson">
+            {totalDaysLabel}
+          </span>
+
+          <span className="inline-flex items-center gap-2.5">
+            {/* Mobile Left Scroll Ornament */}
+            <svg
+              className="inline-block lg:hidden w-11 h-4 text-gold"
+              viewBox="0 0 52 18"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+            >
+              <path
+                d="M48 9 C41 3, 33 15, 25 9 C18 4, 11 13, 6 9 C3 7, 4 4, 7 5"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+              />
+            </svg>
+
+            <span className="font-body italic font-medium text-[31px] lg:text-[45px] tracking-[-0.01em] text-ink">
+              days of love
+            </span>
+
+            {/* Mobile Right Scroll Ornament */}
+            <svg
+              className="inline-block lg:hidden w-11 h-4 text-gold -scale-x-100"
+              viewBox="0 0 52 18"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+            >
+              <path
+                d="M48 9 C41 3, 33 15, 25 9 C18 4, 11 13, 6 9 C3 7, 4 4, 7 5"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+              />
+            </svg>
+          </span>
+        </div>
+
+        {/* Desktop Pure Antique-Gold Vintage Flourish */}
+        <svg
+          className="hidden lg:block mx-auto mt-1 w-[225px] h-3.5"
+          viewBox="0 0 250 20"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+        >
+          <path
+            d="M8 10 H86 C95 10 99 3.5 107 3.5 C114 3.5 117 8.5 125 10 C133 8.5 136 3.5 143 3.5 C151 3.5 155 10 164 10 H242"
+            stroke="#C19754"
+            strokeWidth="1.25"
+            strokeLinecap="round"
+          />
+          <path
+            d="M90 10 C98 10 103 16.5 111 16.5 C117 16.5 121 12.5 125 10 C129 12.5 133 16.5 139 16.5 C147 16.5 152 10 160 10"
+            stroke="#C19754"
+            strokeWidth="1.05"
+            strokeLinecap="round"
+            opacity="0.82"
+          />
+          <path d="M125 6.5 L127.5 10 L125 13.5 L122.5 10 Z" fill="#C19754" />
+        </svg>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 md:gap-6 w-full px-4">
-        <TimeUnit value={timeDiff.years} label="Years" />
-        <TimeUnit value={timeDiff.months} label="Months" />
-        <TimeUnit value={timeDiff.days} label="Days" />
-        <TimeUnit value={timeDiff.hours} label="Hours" />
-        <TimeUnit value={timeDiff.minutes} label="Mins" />
-        <TimeUnit value={timeDiff.seconds} label="Secs" />
+      {/* 6 Physical Split-Flap Calendar Cards (Recessed Tray on Desktop, Direct-on-Paper 3x2 on Mobile) */}
+      <div
+        className="bg-transparent lg:bg-paper-tray lg:rounded-[12px] py-0.5 lg:px-3 lg:py-2.5 lg:shadow-[inset_0_1px_4px_rgba(45,29,20,0.05),0_12px_26px_-16px_rgba(45,29,20,0.24)]"
+        aria-label="Live time together"
+      >
+        <div className="grid grid-cols-3 lg:grid-cols-6 gap-2">
+          <SplitFlapCard value={duration ? duration.years : null} label="Years" />
+          <SplitFlapCard value={duration ? duration.months : null} label="Months" />
+          <SplitFlapCard value={duration ? duration.days : null} label="Days" />
+          <SplitFlapCard value={duration ? duration.hours : null} label="Hours" />
+          <SplitFlapCard value={duration ? duration.minutes : null} label="Mins" />
+          <SplitFlapCard value={duration ? duration.seconds : null} label="Secs" isSeconds />
+        </div>
       </div>
     </div>
   );

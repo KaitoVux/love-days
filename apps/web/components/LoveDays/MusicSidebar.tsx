@@ -8,93 +8,196 @@ import {
   SkipForward,
   Volume2,
   VolumeX,
-  Music,
-  ChevronLeft,
-  ChevronRight,
   Shuffle,
   Repeat,
   Repeat1,
+  ListMusic,
+  Music,
 } from "lucide-react";
+import Image from "next/image";
+import { ISong } from "@love-days/utils";
+import { formatMediaTime, normalizeSafeMediaUrl } from "@/lib/milestones";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
-import { ISong } from "@love-days/utils";
-import Image from "next/image";
 import { YouTubeEmbed } from "./YouTubeEmbed";
+import PlaylistDrawer from "./PlaylistDrawer";
 
 interface MusicSidebarProps {
   songs: ISong[];
+  isPlaylistDrawerOpen?: boolean;
+  onOpenPlaylistDrawer?: () => void;
+  onClosePlaylistDrawer?: () => void;
 }
 
-const MusicSidebar = ({ songs }: MusicSidebarProps) => {
+const DEFAULT_ALBUM_SRC = "/images/default-album.png";
+
+const MusicSidebar = ({
+  songs,
+  isPlaylistDrawerOpen = false,
+  onOpenPlaylistDrawer,
+  onClosePlaylistDrawer,
+}: MusicSidebarProps) => {
   const audioRef = useRef<HTMLAudioElement>(null);
-  const [isOpen, setIsOpen] = useState(false);
+  const youtubeIframeRef = useRef<HTMLIFrameElement>(null);
+  const compactListRef = useRef<HTMLDivElement | null>(null);
+  const activeCompactRowRef = useRef<HTMLButtonElement | null>(null);
+  const hasInteractedTrackRef = useRef(false);
+  const swapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [internalDrawerOpen, setInternalDrawerOpen] = useState(false);
+  // Start as null until matchMedia resolves so mobile SSR never mounts a hidden desktop YouTube iframe
+  const [isDesktop, setIsDesktop] = useState<boolean | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTrack, setCurrentTrack] = useState(0);
-  const [volume, setVolume] = useState(70);
+  const [isSwapping, setIsSwapping] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [progress, setProgress] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isShuffle, setIsShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<"off" | "all" | "one">("off");
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
 
-  const currentSong: ISong = songs[currentTrack];
+  const safeIndex = songs.length > 0 ? Math.min(currentTrack, songs.length - 1) : 0;
+  const currentSong: ISong | undefined = songs[safeIndex];
   const isYouTube = currentSong?.sourceType === "youtube";
+  const safeAudioUrl = normalizeSafeMediaUrl(currentSong?.fileUrl);
 
-  // Handle next track logic
+  const drawerOpen = onOpenPlaylistDrawer ? isPlaylistDrawerOpen : internalDrawerOpen;
+  const openDrawer = useCallback(() => {
+    if (onOpenPlaylistDrawer) onOpenPlaylistDrawer();
+    else setInternalDrawerOpen(true);
+  }, [onOpenPlaylistDrawer]);
+  const closeDrawer = useCallback(() => {
+    if (isDesktop === false && isYouTube) {
+      // Closing the mobile drawer unmounts the YouTube iframe; keep vinyl/EQ state truthful
+      setIsPlaying(false);
+    }
+    if (onClosePlaylistDrawer) onClosePlaylistDrawer();
+    else setInternalDrawerOpen(false);
+  }, [isDesktop, isYouTube, onClosePlaylistDrawer]);
+
+  // Responsive viewport tracker so at most ONE YouTubeEmbed is mounted at any time
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const update = () => setIsDesktop(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  // Reset playing state if mobile YouTube drawer closes externally (backdrop / Escape)
+  useEffect(() => {
+    if (isDesktop === false && isYouTube && !drawerOpen) {
+      setIsPlaying(false);
+    }
+  }, [isDesktop, isYouTube, drawerOpen]);
+
+  // Cleanup swap timer on unmount
+  useEffect(() => {
+    return () => {
+      if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
+    };
+  }, []);
+
+  const getAlbumSrc = useCallback(
+    (song: ISong | undefined): string => {
+      if (!song || failedThumbIds[song.id]) return DEFAULT_ALBUM_SRC;
+      return normalizeSafeMediaUrl(song.thumbnailUrl) ?? DEFAULT_ALBUM_SRC;
+    },
+    [failedThumbIds]
+  );
+
+  const markThumbFailed = useCallback((songId: string) => {
+    setFailedThumbIds(prev => (prev[songId] ? prev : { ...prev, [songId]: true }));
+  }, []);
+
+  const triggerSwapAnimation = useCallback(() => {
+    if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
+    setIsSwapping(true);
+    swapTimerRef.current = setTimeout(() => setIsSwapping(false), 380);
+  }, []);
+
+  const canAutoPlaySong = useCallback((song: ISong | undefined): boolean => {
+    if (!song || song.sourceType === "youtube") return false;
+    return Boolean(normalizeSafeMediaUrl(song.fileUrl));
+  }, []);
+
+  // Next track logic
   const handleNextTrack = useCallback(() => {
+    if (songs.length === 0) return;
+
     if (repeatMode === "one") {
-      // Restart current track (YouTube: user must click play in embed)
       if (isYouTube) {
+        const win = youtubeIframeRef.current?.contentWindow;
+        if (win) {
+          win.postMessage(
+            '{"event":"command","func":"seekTo","args":[0,true]}',
+            "https://www.youtube.com"
+          );
+          win.postMessage(
+            '{"event":"command","func":"playVideo","args":[]}',
+            "https://www.youtube.com"
+          );
+        }
         setProgress(0);
         return;
       }
-      if (audioRef.current) {
+      if (audioRef.current && safeAudioUrl) {
         audioRef.current.currentTime = 0;
-        audioRef.current.play();
+        audioRef.current.play().catch(() => setIsPlaying(false));
       }
-    } else if (repeatMode === "all" || currentTrack < songs.length - 1) {
-      // Move to next track
+      return;
+    }
+
+    if (repeatMode === "all" || safeIndex < songs.length - 1) {
       const nextIndex = isShuffle
         ? (() => {
-            let next = currentTrack;
-            while (next === currentTrack && songs.length > 1) {
+            if (songs.length <= 1) return 0;
+            let next = safeIndex;
+            while (next === safeIndex) {
               next = Math.floor(Math.random() * songs.length);
             }
             return next;
           })()
-        : (currentTrack + 1) % songs.length;
+        : (safeIndex + 1) % songs.length;
 
+      hasInteractedTrackRef.current = true;
+      triggerSwapAnimation();
       setCurrentTrack(nextIndex);
       setProgress(0);
-
-      // Only auto-play if next song is upload type
-      const nextSong = songs[nextIndex];
-      if (nextSong?.sourceType !== "youtube") {
-        setIsPlaying(true);
-      }
+      setDuration(0);
+      setIsPlaying(canAutoPlaySong(songs[nextIndex]));
     } else {
       setIsPlaying(false);
     }
-  }, [currentTrack, repeatMode, isShuffle, isYouTube, songs]);
+  }, [
+    songs,
+    repeatMode,
+    isYouTube,
+    safeAudioUrl,
+    safeIndex,
+    isShuffle,
+    triggerSwapAnimation,
+    canAutoPlaySong,
+  ]);
 
-  // Audio event handlers (for uploaded songs)
+  // Audio event handlers (uploaded audio tracks)
   useEffect(() => {
-    if (isYouTube) return; // Skip if YouTube
-
+    if (isYouTube || !safeAudioUrl) return;
     const audio = audioRef.current;
     if (!audio) return;
 
-    const handleTimeUpdate = () => {
-      setProgress(audio.currentTime);
-    };
-
+    const handleTimeUpdate = () => setProgress(audio.currentTime);
     const handleLoadedMetadata = () => {
-      setDuration(audio.duration);
+      setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
     };
+    const handleEnded = () => handleNextTrack();
 
-    const handleEnded = () => {
-      handleNextTrack();
-    };
+    // Read cached metadata immediately if browser already loaded it
+    if (audio.readyState >= 1 && Number.isFinite(audio.duration)) {
+      setDuration(audio.duration);
+    }
 
     audio.addEventListener("timeupdate", handleTimeUpdate);
     audio.addEventListener("loadedmetadata", handleLoadedMetadata);
@@ -105,408 +208,546 @@ const MusicSidebar = ({ songs }: MusicSidebarProps) => {
       audio.removeEventListener("loadedmetadata", handleLoadedMetadata);
       audio.removeEventListener("ended", handleEnded);
     };
-  }, [isYouTube, handleNextTrack]);
+  }, [isYouTube, safeAudioUrl, safeIndex, handleNextTrack]);
 
-  // Volume control (upload songs only)
+  // Volume mute sync
   useEffect(() => {
-    if (!isYouTube) {
-      const audio = audioRef.current;
-      if (audio) {
-        audio.volume = isMuted ? 0 : volume / 100;
-      }
+    if (!isYouTube && audioRef.current) {
+      audioRef.current.volume = isMuted ? 0 : 0.75;
     }
-  }, [volume, isMuted, isYouTube]);
+  }, [isMuted, isYouTube, safeIndex]);
 
-  // Play/pause control (upload songs only)
+  // Play/pause sync for uploaded audio
   useEffect(() => {
-    if (!isYouTube) {
-      const audio = audioRef.current;
-      if (audio) {
-        if (isPlaying) {
-          audio.play().catch(() => setIsPlaying(false));
-        } else {
-          audio.pause();
-        }
-      }
-    }
-  }, [isPlaying, isYouTube]);
+    if (isYouTube || !safeAudioUrl) return;
+    const audio = audioRef.current;
+    if (!audio) return;
 
-  // Track change - auto-play only for upload songs
-  useEffect(() => {
-    if (!isYouTube && audioRef.current && isPlaying) {
-      audioRef.current.play().catch(() => setIsPlaying(false));
+    if (isPlaying) {
+      audio.play().catch(() => setIsPlaying(false));
+    } else {
+      audio.pause();
     }
-  }, [currentTrack, isYouTube, isPlaying]);
+  }, [isPlaying, isYouTube, safeAudioUrl, safeIndex]);
 
-  // YouTube auto-next: Listen for postMessage events from YouTube iframe
+  // Handshake helper sent on YouTube iframe load
+  const sendYouTubeListening = useCallback(() => {
+    const win = youtubeIframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage('{"event":"listening"}', "https://www.youtube.com");
+  }, []);
+
+  // Listen for YouTube postMessage events (strict origin + source validation)
   useEffect(() => {
     if (!isYouTube) return;
 
-    // Tell YouTube iframe to start sending events
-    const iframe = document.getElementById("youtube-player-iframe") as HTMLIFrameElement;
-    if (!iframe?.contentWindow) return;
-
-    // Send "listening" event to YouTube to start receiving state updates
-    iframe.contentWindow.postMessage('{"event":"listening"}', "https://www.youtube.com");
-
     const handleYouTubeMessage = (event: MessageEvent) => {
-      // Security: Only accept messages from YouTube
       if (event.origin !== "https://www.youtube.com") return;
+      const iframeWin = youtubeIframeRef.current?.contentWindow;
+      if (!iframeWin || event.source !== iframeWin) return;
 
       try {
         const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
-
-        // YouTube sends "infoDelivery" events with playerState inside info object
-        // playerState: 0 = ended, 1 = playing, 2 = paused
-        if (data.event === "infoDelivery" && data.info?.playerState === 0) {
-          if (process.env.NODE_ENV === "development") {
-            console.log("Video ended, playing next track");
+        if (data?.event === "infoDelivery" && typeof data?.info?.playerState === "number") {
+          const state = data.info.playerState;
+          if (state === 1) {
+            setIsPlaying(true);
+          } else if (state === 2) {
+            setIsPlaying(false);
+          } else if (state === 0) {
+            setIsPlaying(false);
+            handleNextTrack();
           }
-          handleNextTrack();
         }
-      } catch (error) {
-        if (process.env.NODE_ENV === "development") {
-          console.log("Failed to parse YouTube message:", error);
-        }
+      } catch {
+        // Ignore malformed non-JSON messages from iframe
       }
     };
 
     window.addEventListener("message", handleYouTubeMessage);
     return () => window.removeEventListener("message", handleYouTubeMessage);
-  }, [isYouTube, currentTrack, handleNextTrack]);
+  }, [isYouTube, handleNextTrack]);
+
+  // Scroll active track within compact desktop list only after user changes track
+  useEffect(() => {
+    if (!hasInteractedTrackRef.current) return;
+    const container = compactListRef.current;
+    const row = activeCompactRowRef.current;
+    if (!container || !row) return;
+    const rowTop = row.offsetTop;
+    const rowBottom = rowTop + row.offsetHeight;
+    if (rowTop < container.scrollTop) {
+      container.scrollTop = rowTop;
+    } else if (rowBottom > container.scrollTop + container.clientHeight) {
+      container.scrollTop = rowBottom - container.clientHeight;
+    }
+  }, [safeIndex]);
 
   const handlePlayPause = useCallback(() => {
+    if (!currentSong) return;
+    if (isYouTube) {
+      if (isDesktop === false) openDrawer();
+      return;
+    }
+    if (!safeAudioUrl) return;
     setIsPlaying(prev => !prev);
-  }, []);
+  }, [currentSong, isYouTube, isDesktop, safeAudioUrl, openDrawer]);
 
   const handleNext = useCallback(() => {
-    if (isShuffle) {
-      let next = currentTrack;
-      while (next === currentTrack && songs.length > 1) {
-        next = Math.floor(Math.random() * songs.length);
-      }
-      setCurrentTrack(next);
-    } else {
-      setCurrentTrack(prev => (prev === songs.length - 1 ? 0 : prev + 1));
-    }
+    if (songs.length === 0) return;
+    const nextIndex = isShuffle
+      ? (() => {
+          if (songs.length <= 1) return 0;
+          let next = safeIndex;
+          while (next === safeIndex) {
+            next = Math.floor(Math.random() * songs.length);
+          }
+          return next;
+        })()
+      : (safeIndex + 1) % songs.length;
+
+    hasInteractedTrackRef.current = true;
+    triggerSwapAnimation();
+    setCurrentTrack(nextIndex);
     setProgress(0);
-    setIsPlaying(true);
-  }, [currentTrack, isShuffle, songs.length]);
+    setDuration(0);
+    setIsPlaying(canAutoPlaySong(songs[nextIndex]));
+  }, [songs, isShuffle, safeIndex, triggerSwapAnimation, canAutoPlaySong]);
 
   const handlePrev = useCallback(() => {
-    if (isYouTube) {
-      // For YouTube, just go to previous track
-      setCurrentTrack(prev => (prev === 0 ? songs.length - 1 : prev - 1));
+    if (songs.length === 0) return;
+    if (!isYouTube && audioRef.current && audioRef.current.currentTime > 3) {
+      audioRef.current.currentTime = 0;
       setProgress(0);
-    } else {
-      const audio = audioRef.current;
-      if (audio && audio.currentTime > 3) {
-        audio.currentTime = 0;
-      } else {
-        setCurrentTrack(prev => (prev === 0 ? songs.length - 1 : prev - 1));
-        setProgress(0);
-      }
+      return;
     }
-  }, [isYouTube, songs.length]);
+    const prevIndex = safeIndex === 0 ? songs.length - 1 : safeIndex - 1;
+    hasInteractedTrackRef.current = true;
+    triggerSwapAnimation();
+    setCurrentTrack(prevIndex);
+    setProgress(0);
+    setDuration(0);
+    setIsPlaying(canAutoPlaySong(songs[prevIndex]));
+  }, [songs, isYouTube, safeIndex, triggerSwapAnimation, canAutoPlaySong]);
 
   const handleSeek = useCallback(
     (value: number[]) => {
-      // Seek only works for upload songs (YouTube uses native seek control)
-      if (!isYouTube) {
-        const audio = audioRef.current;
-        if (audio) {
-          audio.currentTime = value[0];
-          setProgress(value[0]);
-        }
-      }
+      if (isYouTube || !audioRef.current) return;
+      audioRef.current.currentTime = value[0];
+      setProgress(value[0]);
     },
     [isYouTube]
   );
 
-  const handleVolumeChange = useCallback((value: number[]) => {
-    setVolume(value[0]);
-    if (value[0] > 0) setIsMuted(false);
-  }, []);
+  const selectTrack = useCallback(
+    (index: number) => {
+      if (index < 0 || index >= songs.length) return;
+      const chosen = songs[index];
 
-  const toggleMute = useCallback(() => {
-    setIsMuted(prev => !prev);
-  }, []);
+      if (index === safeIndex) {
+        if (chosen?.sourceType === "youtube") {
+          if (isDesktop === false) openDrawer();
+        } else if (canAutoPlaySong(chosen)) {
+          setIsPlaying(prev => !prev);
+        }
+        return;
+      }
 
-  const toggleShuffle = useCallback(() => {
-    setIsShuffle(prev => !prev);
-  }, []);
+      hasInteractedTrackRef.current = true;
+      triggerSwapAnimation();
+      setCurrentTrack(index);
+      setProgress(0);
+      setDuration(0);
+      if (chosen?.sourceType === "youtube") {
+        setIsPlaying(false);
+        if (isDesktop === false) openDrawer();
+      } else {
+        setIsPlaying(canAutoPlaySong(chosen));
+      }
+    },
+    [songs, safeIndex, triggerSwapAnimation, isDesktop, openDrawer, canAutoPlaySong]
+  );
 
   const cycleRepeat = useCallback(() => {
-    setRepeatMode(prev => {
-      if (prev === "off") return "all";
-      if (prev === "all") return "one";
-      return "off";
-    });
+    setRepeatMode(prev => (prev === "off" ? "all" : prev === "all" ? "one" : "off"));
   }, []);
 
-  const selectTrack = useCallback((index: number) => {
-    setCurrentTrack(index);
-    setProgress(0);
-    setIsPlaying(true);
-  }, []);
+  if (!currentSong) {
+    return (
+      <div className="hidden lg:block bg-paper-vinyl border-[1.4px] border-gold rounded-[13px] p-1 shadow-[0_12px_26px_-14px_rgba(45,29,20,0.22)]">
+        <div className="border border-gold/45 rounded-[9.5px] px-5 py-6 text-center">
+          <Music className="w-6 h-6 text-gold-strong mx-auto mb-2" />
+          <p className="font-display text-sm font-semibold text-ink">Our Playlist</p>
+          <p className="text-xs text-ink-muted mt-1">No songs available yet.</p>
+        </div>
+      </div>
+    );
+  }
 
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins}:${secs.toString().padStart(2, "0")}`;
-  };
+  const albumSrc = getAlbumSrc(currentSong);
+  const showDesktopYouTube = isDesktop === true && isYouTube && !!currentSong.youtubeVideoId;
 
   return (
     <>
-      {/* Hidden Audio Element (for uploaded songs) */}
-      {!isYouTube && currentSong.fileUrl && (
-        <audio ref={audioRef} src={currentSong.fileUrl} preload="metadata" />
-      )}
+      {/* Hidden Audio Element (uploaded audio tracks) */}
+      {!isYouTube && safeAudioUrl && <audio ref={audioRef} src={safeAudioUrl} preload="metadata" />}
 
-      {/* Toggle Button */}
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className={cn(
-          "fixed top-1/2 -translate-y-1/2 z-50 p-2 bg-card/90 backdrop-blur-md border border-border/50 rounded-l-lg transition-all duration-300",
-          isOpen ? "right-72 md:right-80" : "right-0"
-        )}
-      >
-        {isOpen ? (
-          <ChevronRight className="w-5 h-5 text-primary" />
-        ) : (
-          <ChevronLeft className="w-5 h-5 text-primary" />
-        )}
-      </button>
-
-      {/* Sidebar */}
-      <div
-        className={cn(
-          "fixed top-0 right-0 h-full w-72 md:w-80 bg-card/95 backdrop-blur-xl border-l border-border/50 z-40 transition-transform duration-300 flex flex-col font-sans-clean",
-          isOpen ? "translate-x-0" : "translate-x-full"
-        )}
-      >
-        {/* Header */}
-        <div className="p-4 border-b border-border/30">
-          <h2 className="font-display text-xl font-semibold text-foreground flex items-center gap-2">
-            <Music className="w-5 h-5 text-primary" />
-            Our Playlist
-          </h2>
-        </div>
-
-        {/* Now Playing */}
-        <div className="p-4 border-b border-border/30">
-          {/* YouTube Player (when playing YouTube song) */}
-          {isYouTube && currentSong.youtubeVideoId && (
-            <div className="mb-4">
+      {/* ===== DESKTOP DOUBLE-BORDERED VINYL TURNTABLE CARD ===== */}
+      <div className="hidden lg:block bg-paper-vinyl border-[1.4px] border-gold rounded-[13px] p-1 shadow-[0_12px_26px_-14px_rgba(45,29,20,0.22)]">
+        <div
+          className={cn(
+            "border border-gold/45 rounded-[9.5px] px-4 py-3 grid gap-3.5 items-center",
+            showDesktopYouTube
+              ? "grid-cols-[232px_minmax(0,1fr)]"
+              : "grid-cols-[196px_minmax(0,1fr)]"
+          )}
+        >
+          {/* Left Deck: Vinyl Turntable OR Desktop YouTube Embed (>= 200x200px ToS compliant) */}
+          {showDesktopYouTube && currentSong.youtubeVideoId ? (
+            <div className="flex flex-col gap-1">
               <YouTubeEmbed
+                key={currentSong.youtubeVideoId}
                 videoId={currentSong.youtubeVideoId}
-                className="aspect-video w-full shadow-lg glow-primary border border-primary/30"
+                iframeRef={youtubeIframeRef}
+                onLoad={sendYouTubeListening}
+                className="w-[232px] h-[200px]"
               />
-              <div className="mt-3 text-center">
-                <h3 className="font-display text-lg font-semibold text-foreground truncate">
-                  {currentSong.title}
-                </h3>
-                <p className="text-sm text-muted-foreground font-body truncate">
-                  {currentSong.artist}
-                </p>
-                <p className="text-xs text-muted-foreground/60 mt-1">Use YouTube controls above</p>
+              <p className="text-[9.5px] text-center text-ink-muted">Use YouTube controls above</p>
+            </div>
+          ) : (
+            <div className="relative h-[138px] flex items-center">
+              {/* Album Sleeve */}
+              <div className="relative z-[4] w-[126px] h-[126px] rounded-[3px] overflow-hidden shadow-[0_10px_22px_-6px_rgba(35,25,23,0.34)] border border-white/45 bg-[#d8c8b4]">
+                <Image
+                  src={albumSrc}
+                  alt={currentSong.title}
+                  width={128}
+                  height={128}
+                  className="w-full h-full object-cover"
+                  onError={() => markThumbFailed(currentSong.id)}
+                />
               </div>
+
+              {/* Glossy Spinning Vinyl Record */}
+              <div
+                className={cn(
+                  "absolute left-[68px] top-1/2 -translate-y-1/2 w-[118px] h-[118px] z-[2] transition-transform duration-500 ease-editorial",
+                  isSwapping && "-translate-x-12 scale-95"
+                )}
+              >
+                <div className={cn("vinyl-disc w-full h-full", isPlaying && "is-spinning")} />
+              </div>
+
+              {/* Pivoting Antique-Brass Tonearm SVG */}
+              <svg
+                className={cn(
+                  "absolute -right-1 -top-0.5 w-[54px] h-[118px] z-[6] pointer-events-none origin-[41px_22px] transition-transform duration-700 ease-editorial drop-shadow-[0_4px_6px_rgba(35,25,23,0.3)]",
+                  isPlaying ? "rotate-0" : "-rotate-[23deg]"
+                )}
+                viewBox="0 0 60 132"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="41"
+                  cy="22"
+                  r="11.5"
+                  fill="#B1833B"
+                  stroke="#78541F"
+                  strokeWidth="1.3"
+                />
+                <circle cx="41" cy="22" r="6" fill="#E3C184" />
+                <circle cx="41" cy="22" r="2.4" fill="#5A3E15" />
+                <path
+                  d="M41 26 L38 78 C37 94, 28 106, 17 116"
+                  stroke="url(#turntableBrassGrad)"
+                  strokeWidth="3.4"
+                  strokeLinecap="round"
+                />
+                <rect
+                  x="8.5"
+                  y="112"
+                  width="12.5"
+                  height="6.5"
+                  rx="1.5"
+                  transform="rotate(-44 8.5 112)"
+                  fill="#78541F"
+                  stroke="#E3C184"
+                  strokeWidth="0.9"
+                />
+                <defs>
+                  <linearGradient
+                    id="turntableBrassGrad"
+                    x1="41"
+                    y1="24"
+                    x2="14"
+                    y2="116"
+                    gradientUnits="userSpaceOnUse"
+                  >
+                    <stop offset="0%" stopColor="#E7C991" />
+                    <stop offset="50%" stopColor="#B1833B" />
+                    <stop offset="100%" stopColor="#E0BE80" />
+                  </linearGradient>
+                </defs>
+              </svg>
             </div>
           )}
 
-          {/* Upload Song Player (thumbnail + controls) */}
-          {!isYouTube && (
-            <>
-              <div className="flex items-center gap-4 mb-4">
-                <div className="w-20 h-20 rounded-xl overflow-hidden shadow-lg glow-primary">
-                  {currentSong.thumbnailUrl ? (
-                    <Image
-                      src={currentSong.thumbnailUrl}
-                      alt={currentSong.title}
-                      width={80}
-                      height={80}
-                      className="w-full h-full object-cover"
-                    />
+          {/* Right Column: Song Info + Scrub + Controls + Scrollable Tracklist */}
+          <div className="min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[9px] font-semibold uppercase tracking-[0.16em] text-ink-muted">
+                NOW PLAYING
+              </p>
+              {!isYouTube && (
+                <button
+                  type="button"
+                  onClick={() => setIsMuted(prev => !prev)}
+                  aria-label={isMuted ? "Unmute" : "Mute"}
+                  className="text-ink-muted hover:text-ink transition-colors"
+                >
+                  {isMuted ? (
+                    <VolumeX className="w-3.5 h-3.5" />
                   ) : (
-                    <div className="w-full h-full bg-secondary flex items-center justify-center">
-                      <Music className="w-8 h-8 text-muted-foreground" />
-                    </div>
+                    <Volume2 className="w-3.5 h-3.5" />
                   )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">
-                    Now Playing
-                  </p>
-                  <h3 className="font-display text-lg font-semibold text-foreground truncate">
-                    {currentSong.title}
-                  </h3>
-                  <p className="text-sm text-muted-foreground font-body truncate">
-                    {currentSong.artist}
-                  </p>
-                </div>
-              </div>
+                </button>
+              )}
+            </div>
 
-              {/* Progress Bar (upload only) */}
-              <Slider
-                value={[progress]}
-                max={duration || 100}
-                step={1}
-                className="cursor-pointer mb-2"
-                onValueChange={handleSeek}
-              />
-              <div className="flex justify-between text-xs text-muted-foreground">
-                <span>{formatTime(progress)}</span>
-                <span>{formatTime(duration)}</span>
-              </div>
+            <div className="mt-0.5 font-display text-[14.5px] font-bold text-ink truncate">
+              <span>{currentSong.title}</span>
+              <span className="font-medium text-ink-soft"> — {currentSong.artist}</span>
+            </div>
 
-              {/* Playback Controls (upload only) */}
-              <div className="flex items-center justify-center gap-2 mt-4">
-                <button
-                  onClick={toggleShuffle}
-                  className={cn(
-                    "p-2 rounded-full transition-colors",
-                    isShuffle
-                      ? "text-primary bg-primary/20"
-                      : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
-                  )}
-                >
-                  <Shuffle className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={handlePrev}
-                  className="p-2 rounded-full hover:bg-secondary/50 transition-colors text-muted-foreground hover:text-foreground"
-                >
-                  <SkipBack className="w-5 h-5" />
-                </button>
-                <button
-                  onClick={handlePlayPause}
-                  className="p-3 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-lg"
-                >
-                  {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
-                </button>
-                <button
-                  onClick={handleNext}
-                  className="p-2 rounded-full hover:bg-secondary/50 transition-colors text-muted-foreground hover:text-foreground"
-                >
-                  <SkipForward className="w-5 h-5" />
-                </button>
-                <button
-                  onClick={cycleRepeat}
-                  className={cn(
-                    "p-2 rounded-full transition-colors",
-                    repeatMode !== "off"
-                      ? "text-primary bg-primary/20"
-                      : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
-                  )}
-                >
-                  {repeatMode === "one" ? (
-                    <Repeat1 className="w-4 h-4" />
-                  ) : (
-                    <Repeat className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
-
-              {/* Volume Control (upload only) */}
-              <div className="flex items-center gap-2 mt-4">
-                <button
-                  onClick={toggleMute}
-                  className="text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  {isMuted || volume === 0 ? (
-                    <VolumeX className="w-4 h-4" />
-                  ) : (
-                    <Volume2 className="w-4 h-4" />
-                  )}
-                </button>
+            {/* Inline Progress Scrub (for uploaded audio) */}
+            {!isYouTube && (
+              <div className="mt-2 grid grid-cols-[auto_1fr_auto] items-center gap-2 text-[10px] text-ink-muted font-lining-num">
+                <span>{formatMediaTime(progress)}</span>
                 <Slider
-                  value={[isMuted ? 0 : volume]}
-                  max={100}
+                  aria-label="Seek track position"
+                  value={[progress]}
+                  max={duration || 100}
                   step={1}
-                  className="flex-1"
-                  onValueChange={handleVolumeChange}
+                  className="cursor-pointer"
+                  onValueChange={handleSeek}
                 />
+                <span>{formatMediaTime(duration)}</span>
               </div>
-            </>
-          )}
-        </div>
+            )}
 
-        {/* Playlist */}
-        <div className="flex-1 overflow-y-auto p-4">
-          <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">
-            Playlist
-          </h3>
-          <div className="space-y-2">
-            {songs.map((track, index) => (
+            {/* Playback Controls */}
+            <div className="mt-2 flex items-center justify-center gap-2.5">
               <button
-                key={track.id}
-                onClick={() => selectTrack(index)}
+                type="button"
+                onClick={() => setIsShuffle(prev => !prev)}
+                aria-label="Toggle shuffle"
                 className={cn(
-                  "w-full flex items-center gap-3 p-3 rounded-lg transition-all",
-                  currentTrack === index
-                    ? "bg-primary/20 border border-primary/30"
-                    : "hover:bg-secondary/50"
+                  "w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors",
+                  isShuffle
+                    ? "text-crimson bg-crimson/10"
+                    : "text-ink-soft hover:bg-gold/20 hover:text-ink"
                 )}
               >
-                <div
-                  className={cn(
-                    "w-10 h-10 rounded-lg overflow-hidden",
-                    currentTrack === index && "ring-2 ring-primary"
-                  )}
+                <Shuffle className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePrev}
+                aria-label="Previous track"
+                className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-soft hover:bg-gold/20 hover:text-ink transition-colors"
+              >
+                <SkipBack className="w-3.5 h-3.5 fill-current" />
+              </button>
+
+              {!isYouTube && (
+                <button
+                  type="button"
+                  onClick={handlePlayPause}
+                  aria-label={isPlaying ? "Pause" : "Play"}
+                  disabled={!safeAudioUrl}
+                  className="w-[34px] h-[34px] rounded-full bg-crimson text-paper-polaroid inline-flex items-center justify-center shadow-[0_6px_14px_-4px_rgba(154,39,56,0.55)] hover:bg-crimson-deep hover:scale-105 transition-all disabled:opacity-50"
                 >
-                  {track.thumbnailUrl ? (
-                    <Image
-                      src={track.thumbnailUrl}
-                      alt={track.title}
-                      width={40}
-                      height={40}
-                      className="w-full h-full object-cover"
-                    />
+                  {isPlaying ? (
+                    <Pause className="w-3.5 h-3.5 fill-current" />
                   ) : (
-                    <div className="w-full h-full bg-secondary flex items-center justify-center">
-                      <Music className="w-4 h-4 text-muted-foreground" />
-                    </div>
+                    <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                   )}
-                </div>
-                <div className="flex-1 min-w-0 text-left">
-                  <div className="flex items-center gap-2">
-                    <p
-                      className={cn(
-                        "text-sm font-medium truncate",
-                        currentTrack === index ? "text-primary" : "text-foreground"
-                      )}
-                    >
-                      {track.title}
-                    </p>
-                    {track.sourceType === "youtube" && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-medium bg-red-600/80 text-white rounded flex-shrink-0">
-                        YT
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground truncate">{track.artist}</p>
-                </div>
-                {currentTrack === index && isPlaying && (
-                  <div className="flex items-end gap-0.5 h-4">
-                    <span
-                      className="w-1 bg-primary rounded-full animate-pulse"
-                      style={{ height: "60%" }}
-                    />
-                    <span
-                      className="w-1 bg-primary rounded-full animate-pulse"
-                      style={{ height: "100%", animationDelay: "0.2s" }}
-                    />
-                    <span
-                      className="w-1 bg-primary rounded-full animate-pulse"
-                      style={{ height: "40%", animationDelay: "0.4s" }}
-                    />
-                  </div>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleNext}
+                aria-label="Next track"
+                className="w-7 h-7 rounded-full inline-flex items-center justify-center text-ink-soft hover:bg-gold/20 hover:text-ink transition-colors"
+              >
+                <SkipForward className="w-3.5 h-3.5 fill-current" />
+              </button>
+
+              <button
+                type="button"
+                onClick={cycleRepeat}
+                aria-label={`Repeat mode: ${repeatMode}`}
+                className={cn(
+                  "w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors",
+                  repeatMode !== "off"
+                    ? "text-crimson bg-crimson/10"
+                    : "text-ink-soft hover:bg-gold/20 hover:text-ink"
+                )}
+              >
+                {repeatMode === "one" ? (
+                  <Repeat1 className="w-3.5 h-3.5" />
+                ) : (
+                  <Repeat className="w-3.5 h-3.5" />
                 )}
               </button>
-            ))}
+            </div>
+
+            {/* Compact Scrollable Playlist Header + View All */}
+            <div className="mt-2 pt-1.5 border-t border-gold/30 flex items-center justify-between gap-2">
+              <span className="text-[9px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
+                PLAYLIST · {songs.length} {songs.length === 1 ? "TRACK" : "TRACKS"}
+              </span>
+              <button
+                type="button"
+                onClick={openDrawer}
+                className="text-[10.5px] font-semibold text-crimson hover:bg-crimson/10 px-1.5 py-0.5 rounded transition-colors"
+              >
+                View all ↗
+              </button>
+            </div>
+
+            <div className="relative mt-1">
+              <div
+                ref={compactListRef}
+                className="max-h-[78px] overflow-y-auto pr-1 pb-2.5 archival-scroll flex flex-col gap-0.5"
+              >
+                {songs.map((track, idx) => {
+                  const isCurrent = idx === safeIndex;
+                  return (
+                    <button
+                      key={track.id}
+                      ref={isCurrent ? activeCompactRowRef : undefined}
+                      type="button"
+                      onClick={() => selectTrack(idx)}
+                      className="w-full flex items-center gap-2.5 px-1 py-1 rounded-[5px] text-left hover:bg-gold/15 transition-colors"
+                    >
+                      <span
+                        className={cn(
+                          "w-4 text-[11px] font-lining-num shrink-0",
+                          isCurrent ? "text-ink font-semibold" : "text-ink-muted"
+                        )}
+                      >
+                        {String(idx + 1).padStart(2, "0")}
+                      </span>
+                      <span
+                        className={cn(
+                          "flex-1 text-[12px] truncate",
+                          isCurrent ? "font-semibold text-ink" : "text-[#3a2e28]"
+                        )}
+                      >
+                        {track.title}
+                      </span>
+                      {isCurrent && isPlaying && (
+                        <span
+                          className="inline-flex items-end gap-[2px] h-2.5 shrink-0"
+                          aria-hidden="true"
+                        >
+                          <span className="eq-bar" />
+                          <span className="eq-bar" style={{ animationDelay: "0.2s" }} />
+                          <span className="eq-bar" style={{ animationDelay: "0.4s" }} />
+                        </span>
+                      )}
+                      {track.sourceType === "youtube" && (
+                        <span className="text-[8.5px] font-semibold tracking-wider px-1.5 py-px rounded border border-[#b09162]/65 text-ink-soft bg-[#fffcf5]/55 shrink-0">
+                          YT
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-b from-transparent to-paper-vinyl"
+              />
+            </div>
           </div>
         </div>
       </div>
+
+      {/* ===== MOBILE FLOATING VINYL MINI-DOCK ===== */}
+      <div className="fixed lg:hidden left-3.5 right-3.5 bottom-3 z-50 flex items-center gap-2.5 px-3 py-2 rounded-[13px] bg-paper-vinyl/95 backdrop-blur-md border border-gold shadow-[0_14px_30px_-8px_rgba(35,25,23,0.24)]">
+        <div className="relative w-[50px] h-9 shrink-0">
+          <div className="relative z-[2] w-9 h-9 rounded-[5px] overflow-hidden shadow-sm bg-[#d8c8b4]">
+            <Image
+              src={albumSrc}
+              alt={currentSong.title}
+              width={36}
+              height={36}
+              className="w-full h-full object-cover"
+              onError={() => markThumbFailed(currentSong.id)}
+            />
+          </div>
+          <div
+            className={cn(
+              "vinyl-mini-disc absolute left-4 top-[1px] w-[34px] h-[34px] z-[1]",
+              isPlaying && "is-spinning"
+            )}
+          />
+        </div>
+
+        <button
+          type="button"
+          onClick={openDrawer}
+          className="flex-1 min-w-0 text-left text-[12.5px] text-ink truncate"
+        >
+          <strong className="font-semibold">Our Playlist</strong> · {currentSong.title}
+        </button>
+
+        <button
+          type="button"
+          onClick={handlePlayPause}
+          disabled={!isYouTube && !safeAudioUrl}
+          aria-label={isYouTube ? "Open YouTube player" : isPlaying ? "Pause" : "Play"}
+          className="w-[34px] h-[34px] rounded-full bg-crimson text-paper-polaroid inline-flex items-center justify-center shrink-0 disabled:opacity-50"
+        >
+          {isPlaying && !isYouTube ? (
+            <Pause className="w-3.5 h-3.5 fill-current" />
+          ) : (
+            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={openDrawer}
+          aria-label="Open full playlist"
+          className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-ink-soft hover:bg-gold/15"
+        >
+          <ListMusic className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* ===== FULL SEARCHABLE/FILTERABLE PLAYLIST DRAWER ===== */}
+      <PlaylistDrawer
+        isOpen={drawerOpen}
+        isDesktop={isDesktop}
+        songs={songs}
+        currentTrack={safeIndex}
+        isPlaying={isPlaying}
+        canPlayAudio={Boolean(safeAudioUrl)}
+        youtubeIframeRef={youtubeIframeRef}
+        onYouTubeLoad={sendYouTubeListening}
+        onSelectTrack={selectTrack}
+        onPlayPause={handlePlayPause}
+        onPrev={handlePrev}
+        onNext={handleNext}
+        onClose={closeDrawer}
+      />
     </>
   );
 };
